@@ -203,6 +203,11 @@ pub struct AgentArgs {
     #[arg(value_name = "prompt")]
     pub prompt: Option<String>,
 
+    /// start the session with the prompt, print its id and exit; read it later with `agent history`
+    // not global: it means something only where a session is created
+    #[arg(long)]
+    pub detach: bool,
+
     /// agent id from the Console
     #[arg(long, global = true, value_name = "id", env = "ASK_CLAUDE_AGENT")]
     pub agent: Option<String>,

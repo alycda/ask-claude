@@ -10,6 +10,8 @@
 //! them, and may change with them in a commit that says why.
 
 /// Where the script keeps its state, and whether it is safe to read.
+pub mod agent;
+
 pub mod state {
     use std::path::{Path, PathBuf};
 

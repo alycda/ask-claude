@@ -4,7 +4,7 @@
 //! docs/plans/2026-11-08-002-feat-mcp-server-plan.md; tests/protocol.rs
 //! and the files after it hold it to them.
 
-use ask_claude_mcp::{events, reports, state};
+use ask_claude_mcp::{agent, events, reports, state};
 use rmcp::ErrorData as McpError;
 use rmcp::model::{CallToolResult, ContentBlock};
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
@@ -18,6 +18,94 @@ use rmcp::handler::server::wrapper::Parameters;
 struct Since {
     /// only count activity on or after this date
     since: Option<String>,
+}
+
+#[derive(serde::Deserialize, rmcp::schemars::JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+struct Start {
+    /// what the agent should do, in full: it starts with nothing else
+    prompt: String,
+    /// spend cap for this session in US cents at list price, at least 1; the server has a ceiling
+    budget_cents: i64,
+}
+
+#[derive(serde::Deserialize, rmcp::schemars::JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+struct Session {
+    /// the whole session id, as agent_start answered it (sesn_...)
+    session: String,
+}
+
+#[derive(serde::Deserialize, rmcp::schemars::JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+struct Resume {
+    /// the whole session id, as agent_start answered it (sesn_...)
+    session: String,
+    /// the next message to the agent
+    prompt: String,
+}
+
+/// Run the binary for an agent tool. The call blocks until the binary
+/// exits, which for agent_resume is the length of a turn, so it leaves the
+/// async worker free for the protocol meanwhile.
+fn ask_claude(args: &[&str]) -> Result<agent::Ran, String> {
+    let bin = agent::binary(std::env::var_os("ASK_CLAUDE_BIN"));
+    tokio::task::block_in_place(|| agent::run(&bin, args))
+}
+
+/// The run's stdout when it exited 0, else what it said on stderr.
+fn printed(args: &[&str]) -> Result<String, String> {
+    let ran = ask_claude(args)?;
+    if ran.ok {
+        Ok(ran.stdout)
+    } else {
+        Err(ran.why())
+    }
+}
+
+fn start(
+    Start {
+        prompt,
+        budget_cents,
+    }: &Start,
+) -> Result<serde_json::Value, String> {
+    let prompt = agent::prompt(prompt)?;
+    let ceiling = agent::ceiling(std::env::var(agent::CEILING_VAR).ok().as_deref())?;
+    let cents = agent::budget(*budget_cents, ceiling)?.to_string();
+    let id = printed(&agent::start_args(&cents, prompt))?;
+    Ok(serde_json::json!({"session": agent::session(id.trim())?}))
+}
+
+fn status(Session { session }: &Session) -> Result<serde_json::Value, String> {
+    let session = agent::session(session)?;
+    let list = printed(&["agent", "list"])?;
+    agent::row(&list, session)
+        .ok_or_else(|| format!("{session} is not among this account's 50 newest sessions"))
+}
+
+fn result(Session { session }: &Session) -> Result<String, String> {
+    printed(&["agent", "history", agent::session(session)?])
+}
+
+fn resume(Resume { session, prompt }: &Resume) -> Result<String, String> {
+    let session = agent::session(session)?;
+    printed(&agent::resume_args(session, agent::prompt(prompt)?))
+}
+
+/// A tool's answer as text, or its refusal as a tool error.
+fn text(answer: Result<String, String>) -> CallToolResult {
+    match answer {
+        Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
+        Err(why) => tool_error(why),
+    }
+}
+
+/// A tool's answer as JSON, or its refusal as a tool error.
+fn json(answer: Result<serde_json::Value, String>) -> Result<CallToolResult, McpError> {
+    Ok(match answer {
+        Ok(value) => CallToolResult::success(vec![ContentBlock::json(value)?]),
+        Err(why) => tool_error(why),
+    })
 }
 
 struct AskClaude;
@@ -52,6 +140,50 @@ impl AskClaude {
         }
 
         Ok(events)
+    }
+
+    #[tool(
+        description = "Start a Managed Agents session on the prompt and answer with its id at once; the agent works on Anthropic's side, in its own sandbox, with the skills and tools its configuration gives it. Costs money, up to budget_cents. Read it later with agent_status and agent_result.",
+        annotations(read_only_hint = false, open_world_hint = true)
+    )]
+    fn agent_start(
+        &self,
+        Parameters(params): Parameters<Start>,
+    ) -> Result<CallToolResult, McpError> {
+        json(start(&params))
+    }
+
+    #[tool(
+        description = "Whether a session is still running, what it has cost so far, and its title: one row of the account's session list.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    fn agent_status(
+        &self,
+        Parameters(params): Parameters<Session>,
+    ) -> Result<CallToolResult, McpError> {
+        json(status(&params))
+    }
+
+    #[tool(
+        description = "What a session has said so far: the messages between you and the agent, in order. A session that is still running may have more to say later.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    fn agent_result(
+        &self,
+        Parameters(params): Parameters<Session>,
+    ) -> Result<CallToolResult, McpError> {
+        Ok(text(result(&params)))
+    }
+
+    #[tool(
+        description = "Send the next message to a session and wait for the agent's reply to it, which can take minutes. Costs money, within the budget the session was started with.",
+        annotations(read_only_hint = false, open_world_hint = true)
+    )]
+    fn agent_resume(
+        &self,
+        Parameters(params): Parameters<Resume>,
+    ) -> Result<CallToolResult, McpError> {
+        Ok(text(resume(&params)))
     }
 
     #[tool(
@@ -119,7 +251,7 @@ impl AskClaude {
 
 /// A tool error: `isError: true` with the reason as text, so the model
 /// sees why (a JSON-RPC error would reach it as an opaque failure).
-fn _tool_error(why: impl Into<String>) -> CallToolResult {
+fn tool_error(why: impl Into<String>) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(why)])
 }
 

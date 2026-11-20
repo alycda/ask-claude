@@ -207,7 +207,7 @@ mcp-build:
 # the MCP server's tests: the reports against the jq goldens, the protocol over stdio
 [group('mcp')]
 [working-directory: 'mcp']
-mcp-test:
+mcp-test: build
     cargo test
 
 # fmt --check and clippy over the MCP server and its tests

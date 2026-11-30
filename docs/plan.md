@@ -335,3 +335,69 @@ code execution, an error, a chat, `--color=never`, and `NO_COLOR=1`.
 Version: one optional flag, so `just effort-floor` says micro. Colour on by
 default on a terminal changes what a person sees and nothing a program
 reads; the label is the maintainer's.
+
+## Phase 7: retry a transient error before the stream
+
+Planned 2026-11-30. An `overloaded_error` (HTTP 529) or a `rate_limit_error`
+(429) ends the turn with exit 1 today, and the user runs the same command
+again by hand. Nothing in `rust/src/` retries. This phase retries such a
+failure when, and only when, nothing of the reply has been printed. It is
+independent of phases 5 and 6: it touches `call` in `rust/src/lib.rs`, not
+the printers or the spec.
+
+### Decisions (proposed 2026-11-30, not settled)
+
+| Decision | Choice | Consequence, and the alternative not taken |
+| --- | --- | --- |
+| What is retried | an error body that came before any `data:` line, whose `error.type` is `overloaded_error`, `rate_limit_error` or `api_error` | nothing was printed, so a second send prints the reply once. Not retried: an `error` event inside a stream (its lines are on stdout already, and a second send would print the reply twice); no response (one cause is the 1800 s limit, and retrying it multiplies a 30-minute wait; telling a refused connection from a timeout needs the `io::ErrorKind` carried into `Received`, a later change); every other type, which the same body gets again. Not taken: deciding by HTTP status, as the SDKs do: `Transport::send` returns no status, and the replay seam has none to record |
+| How many, how long | `ASK_CLAUDE_RETRIES`, retries after the first send, default 3, `0` turns retry off; `ASK_CLAUDE_RETRY_MS`, the first wait in milliseconds, default 1000, doubling each retry, with jitter. Each a whole number, else exit 2 before any request, naming the variable, as `ASK_CLAUDE_LOCAL_MCP_TIMEOUT` is refused | the suite sets `ASK_CLAUDE_RETRY_MS=0` and waits for nothing. The jitter and any cap on one wait are the maintainer's; the suite does not time the waits, so they are reviewed by reading. Not taken: a `--retries` flag, a spec change for a setting that is rarely moved per call |
+| `retry-after` | not read | the header never reaches `call`: `Transport::send` returns the body alone. Reading it is a `Reply` that carries headers, a change to every transport, later and on its own |
+| What the user sees | for each retry, one stderr line `[retrying: <type>, attempt <n> of <max>]` before the wait, in the style of `[pause_turn: continuing, round <n>]`; a retried attempt's `API error` line is not printed; the last attempt's failure prints `ask-claude: API error: <message>` and exits 1, as today | the error type passes through `safe` like every API value (`CODING_STANDARDS.md`, "What reaches the terminal"). Not taken: printing each attempt's `API error` line, which reads as a failure that then is not one |
+| The event log | every attempt is a line, a retried one with `error` its type, all with the round they belong to | as every failed round is a line today. A retry does not count as a `pause_turn` round |
+| Interrupt while waiting | exit 130 at once, no further send, the user turn dangling | the wait looks at the interrupt flag as the reply loop does (KTD11). Not taken: finishing the wait first, which makes Ctrl-C take up to the longest wait |
+| Shape of `call` | a pure step and a driver, in `rust/src/turn.rs`, before the retry is built: `step(turn, outcome) -> (turn, commands)` decides; the driver in `call` sends, waits, prints, saves and logs, in the order the commands give | from John A. De Goes, ["Harnessing AI Models with Effect TS"](https://www.youtube.com/watch?v=0CXrSeK20Jg) (Effect Miami 3, 2026-11-09): an agent is one iteration of a pure step driven by a dumb loop, because a whole loop is a black box that middleware cannot get into. `call` mixes decisions and effects in one loop. The pure parts already stand alone (`request::body`, `reassemble::message`, `stream::line`); the decisions between them (continue a `pause_turn`, the stop line, roll back the user turn, forget the container, and now retry) do not, and are tested only through the replay seam. As a step they are table tests, and retry is one more decision in it, not a loop inside `call`. Not taken: a retry loop nested in `call`, which Y2's black-box tests accept as well; it is the third policy in one loop, and each policy after it costs more |
+| Scope | `call` on the Messages path, both providers | an OpenAI-compatible error body is retried only when its `error.type` is one of the three. The sessions path is not retried: sending an event twice can start a turn twice, so a retry there needs an idempotency key the API does not take |
+
+### Graph
+
+```file
+└─ P7  docs: plan phase 7                                    (this section)
+   ├─ Y0  test: an error naming the container forgets it        C
+   │  └─ Y1  refactor: a round's failure says where it stopped  C
+   ├─ Y2  test: a transient error before the stream is retried  C
+   └─ M7  merge: the typed failure and the retry tests          C
+      └─ S1  test: the step decides a round as call does        C
+         └─ S2  refactor: call is a step and a driver           A
+            └─ S3  test: the step decides a retry               C
+               └─ Y3  feat: retry a transient error before the stream  A
+                  └─ V7  verifier → version                     A
+```
+
+Y1 and Y2 are independent: Y1 changes no behaviour and Y2 tests only
+behaviour. Y3 needs both: it decides on Y1's variant and turns Y2 green.
+Y0 comes before Y1 because Y1 rewrites a branch no test reached. S1 to
+S3 are a chain: S2 makes S1 green and changes no behaviour, so Y2 stays
+red through it; S3 tests a decision the step from S2 can make; Y3 turns
+Y2 and S3 green together.
+
+| # | Commit | Files | Validation | Owner | Status |
+| --- | --- | --- | --- | --- | --- |
+| Y0 | test: an API error that names the container forgets the chat's container | `tests/unit/skills.bats` | green on arrival: it pins behaviour Y1 rewrites and no test reached, the `"ontainer"` test in `call` that deletes the skills container file. An error body and an error event inside a stream, each naming the container, remove the file; an `overloaded_error` keeps it. Checked red against a mutant that tests for another word | C | [x] |
+| Y1 | refactor: a round's failure says where it stopped | `rust/src/lib.rs` | on the maintainer's decision of 2026-11-30 that the agent writes it. `Failure` was a struct whose `kind` string was the same for an error body before the stream and an `error` event inside it, the one distinction a retry needs; it becomes an enum, `NoResponse`, `Parse`, `Refused { kind, message }` (an error body, nothing printed) and `Stream { kind, message, folded }`. The container check reads the API's message through `Failure::container_gone`, not the line `call` prints. No behaviour changes: `just rust-test`, `just unit-tests` and `just lint` give what they gave on P7. Not taken: an enum of the API's error types, an open set the event log records verbatim, which nothing branches on until Y3, and Y3 needs three of them | C | [x] |
+| Y2 | test: a transient error before the stream is retried | `tests/fixtures/sse/overloaded.sse`, `tests/unit/retry.bats`, `rust/tests/cli.rs` | `overloaded.sse` is hand-written, as `error.sse` is recorded: a 529 cannot be forced. Red until Y3 for exactly: an `overloaded_error`, a `rate_limit_error` and an `api_error` body, each followed by `text.sse`, give exit 0, `pong`, two identical requests, one `[retrying: ...]` line and no `API error` line, and a Chat of two turns; four `overloaded_error` bodies with `ASK_CLAUDE_RETRIES=3` give four requests, three `[retrying: ...]` lines, `ask-claude: API error: Overloaded` and exit 1; the event log has a line per attempt; `ASK_CLAUDE_RETRIES` or `ASK_CLAUDE_RETRY_MS` that is not a whole number exits 2 before any request, naming the variable; SIGINT during a wait exits 130 with one request sent and the turn dangling (`rust/tests/cli.rs`). Green before and after: an `error` event inside a stream, `error.sse` (`not_found_error`), and any transient body with `ASK_CLAUDE_RETRIES=0`, each one request and exit 1 | C | [x] |
+| M7 | merge: the typed failure and the retry tests | `docs/plan.md` (these statuses) | `just lint` green; `just rust-test` and `just unit-tests` red for exactly Y2's red tests, `y2_ctrl_c_while_waiting_to_retry_exits_130_with_one_request` and six in `retry.bats` | C | [x] |
+| S1 | test: the step decides a round as `call` does | `rust/src/turn.rs` (the types and `step`'s signature, `todo!()` body, as K3 adds `color.rs`), `rust/src/lib.rs` (`mod turn`), `rust/tests/turn.rs` | the types are proposed: `Turn` holds the round, the history length before the user turn, the container id, and whether `-s` is on; `step` takes a `Turn` and the round's `Result<Value, Failure>` and returns the next `Turn` and the commands in the order `call` does them today: `Keep` (the reply appended and the Chat saved), `Container(id)`, `Stderr(line)`, `Log { kind, input }`, `Send`, `Forget` (the container file), `Rollback` (the history cut and saved), `Exit(rc)`. Red for exactly a table over the current behaviour: an `end_turn` reply ends in `Exit(0)` after its usage line and log entry; a `pause_turn` below round 8 gives its notice and `Send`, at round 8 the `[stopped: pause_turn]` line and `Exit(0)`; `refusal`, `max_tokens` and any other stop reason give their lines; each `Failure` variant gives its line, its log entry, `Rollback` and `Exit(1)`, and `Forget` only with `-s`, a container id, and `container_gone`. The interrupt checks and `exchange` stay in the driver: they are effects, and a step that reads the interrupt flag is not pure | C | [ ] |
+| S2 | refactor: `call` is a step and a driver | `rust/src/turn.rs`, `rust/src/lib.rs` | S1 green, no edit to it; every bats test and every other Rust test unchanged, Y2 still red for exactly its tests. The driver runs the commands in order and does nothing the commands do not say | A | [ ] |
+| S3 | test: the step decides a retry | `rust/tests/turn.rs` | red until Y3 for exactly: a `Refused` failure whose kind is one of the three, with an attempt below the limit, gives `Stderr("[retrying: <type>, attempt <n> of <max>]")`, its `Log` entry and `Retry { attempt }`, and no `Rollback`; at the limit, or for any other kind, or for `Stream`, `NoResponse` or `Parse`, the failure commands as in S1; a retry leaves the round number as it was. The step names the attempt and the driver turns it into a wait: the jitter is randomness, an effect, so it stays out of the step. The limit comes into `step` in `Turn`, read from `ASK_CLAUDE_RETRIES` by the driver | C | [ ] |
+| Y3 | feat: retry a transient error before the stream | `rust/src/turn.rs`, `rust/src/lib.rs` | Y2 and S3 green, no edit to either; every other test unchanged. The step decides; the driver reads the two variables, waits with jitter while it watches the interrupt flag, and sends again | A | [ ] |
+
+Gate (V7), in order: `just lint`, `just lint-bash`, `just rust-test`, `just
+unit-tests`, `just check-spec`, `just test`, `just test-openai`. No live
+contract can force a 529, so the live sets show only that a turn that
+needs no retry is unchanged; the retry itself is the replay suite's.
+
+Version: two environment variables and no spec change, so `just
+effort-floor` says micro. A failure that exited at once now waits up to
+the sum of the waits first (about 7 s at the defaults, before jitter); a
+script that counted on failing fast sets `ASK_CLAUDE_RETRIES=0`. The label
+is the maintainer's.

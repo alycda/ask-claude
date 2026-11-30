@@ -668,3 +668,86 @@ fn d3_a_lone_servers_own_token_wins_over_the_shared_one() {
     let request: serde_json::Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
     assert_eq!(request["mcp_servers"][0]["authorization_token"], "tok_A");
 }
+
+/// Phase 7, Y2: Ctrl-C while waiting to retry ends the turn at once, as an
+/// interrupt anywhere else does (KTD11): exit 130, no second request, the
+/// user turn dangling. The wait is a minute, so a binary that sleeps it out
+/// or sends again misses the deadline. stderr is read on a thread until the
+/// retry notice, the sign that the wait has begun.
+#[cfg(unix)]
+#[test]
+fn y2_ctrl_c_while_waiting_to_retry_exits_130_with_one_request() {
+    use std::io::BufRead;
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().unwrap();
+    let turns = dir.path().join("turns");
+    std::fs::create_dir(&turns).unwrap();
+    let fixtures = repo().join("tests/fixtures/sse");
+    std::fs::copy(fixtures.join("overloaded.sse"), turns.join("1.sse")).unwrap();
+    std::fs::copy(fixtures.join("text.sse"), turns.join("2.sse")).unwrap();
+    let mut child = one_shot(dir.path(), &turns)
+        .env_remove("ASK_CLAUDE_RETRIES")
+        .env("ASK_CLAUDE_RETRY_MS", "60000")
+        .arg("ping")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let stderr = child.stderr.take().unwrap();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stderr).lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let mut seen = Vec::new();
+    loop {
+        match rx.recv_timeout(Duration::from_secs(10)) {
+            Ok(line) => {
+                let waiting = line.starts_with("[retrying: ");
+                seen.push(line);
+                if waiting {
+                    break;
+                }
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let status = child.wait().unwrap();
+                panic!("no retry notice before {status}; stderr: {seen:?}");
+            }
+        }
+    }
+    let pid = libc::pid_t::try_from(child.id()).unwrap();
+    // SAFETY: kill(2) on the child's pid; no memory involved
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGINT) }, 0);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("still waiting 5 s after SIGINT; stderr: {seen:?}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    seen.extend(rx.try_iter());
+    assert_eq!(status.code(), Some(130), "{seen:?}");
+    let requests = std::fs::read_to_string(dir.path().join("requests.jsonl")).unwrap();
+    assert_eq!(
+        requests.lines().count(),
+        1,
+        "one request, no retry after the signal"
+    );
+    let chats = chat_files(dir.path());
+    assert_eq!(chats.len(), 1, "{chats:?}");
+    let chat: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&chats[0]).unwrap()).unwrap();
+    assert_eq!(
+        chat,
+        serde_json::json!([{"role": "user", "content": "ping"}])
+    );
+}

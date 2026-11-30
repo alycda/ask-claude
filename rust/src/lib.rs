@@ -471,22 +471,21 @@ pub fn call(
         let msg = match reply(&got) {
             Ok(msg) => msg,
             Err(failure) => {
-                eprintln!("ask-claude: {}", failure.message);
+                eprintln!("ask-claude: {}", failure.line());
                 let seconds = t0.elapsed().as_secs();
                 log.record(
                     "messages",
-                    &failure.input,
+                    failure.input(),
                     rounds,
                     seconds,
-                    &failure.kind,
+                    failure.kind(),
                     &name,
                     &tools,
                 );
-                let failure = failure.message;
                 // a container the API no longer accepts would fail every
                 // later turn: forget it, the next turn starts a new one
                 // (only the skills container is a file)
-                if skills && !args.container_id.is_empty() && failure.contains("ontainer") {
+                if skills && !args.container_id.is_empty() && failure.container_gone() {
                     let _ = std::fs::remove_file(&container);
                 }
                 if let Some(h) = args.messages.as_array_mut() {
@@ -541,14 +540,73 @@ pub fn call(
     0
 }
 
-/// A round that gave no message: the line `call` prints (after
-/// `ask-claude: `), and for the event log the failure's category and what
-/// the line is built from (the folded message, or null).
+/// A round that gave no message, by where it stopped. An error body that
+/// came before any `data:` line printed nothing; an `error` event inside a
+/// stream came after its lines reached stdout. The two read the same in
+/// the line `call` prints and in the event log, and only the variant tells
+/// them apart.
 #[derive(Debug)]
-struct Failure {
-    message: String,
-    kind: String,
-    input: serde_json::Value,
+enum Failure {
+    /// no bytes came: the request failed or timed out
+    NoResponse,
+    /// a reply that could not be folded: a `data:` line that is not JSON,
+    /// or events the reassembler refuses
+    Parse,
+    /// an error body with no `data:` line: the API refused the request
+    /// before any stream, and nothing was printed
+    Refused { kind: String, message: String },
+    /// an `error` event inside the stream, after its lines were printed;
+    /// `folded` is the message the stream folded to, for the event log
+    Stream {
+        kind: String,
+        message: String,
+        folded: serde_json::Value,
+    },
+}
+
+impl Failure {
+    /// The line `call` prints, after `ask-claude: `.
+    fn line(&self) -> String {
+        match self {
+            Failure::NoResponse => "no response (the request failed or timed out)".into(),
+            Failure::Parse => "API error: the reply could not be parsed".into(),
+            Failure::Refused { message, .. } | Failure::Stream { message, .. } => {
+                format!("API error: {message}")
+            }
+        }
+    }
+
+    /// The event log's category: the API's `error.type` (or `error_kind`'s
+    /// "unknown" and "unreadable"), else the script's own names.
+    fn kind(&self) -> &str {
+        match self {
+            Failure::NoResponse => "no_response",
+            Failure::Parse => "parse",
+            Failure::Refused { kind, .. } | Failure::Stream { kind, .. } => kind,
+        }
+    }
+
+    /// What the event log line is built from: the folded message, or null.
+    fn input(&self) -> &serde_json::Value {
+        const NULL: &serde_json::Value = &serde_json::Value::Null;
+        match self {
+            Failure::Stream { folded, .. } => folded,
+            _ => NULL,
+        }
+    }
+
+    /// The API no longer accepts the container the request named. The
+    /// script told this by the message, not by an `error.type`, and so does
+    /// this: the API's message names a container. Only the API's message is
+    /// read, not the line `call` prints around it.
+    fn container_gone(&self) -> bool {
+        match self {
+            Failure::Refused { message, .. } | Failure::Stream { message, .. } => {
+                message.contains("ontainer")
+            }
+            Failure::NoResponse | Failure::Parse => false,
+        }
+    }
 }
 
 /// The message one round folds to, or its [`Failure`]. Each arm is the
@@ -558,39 +616,19 @@ struct Failure {
 /// none.
 fn reply(got: &Received) -> Result<serde_json::Value, Failure> {
     use serde_json::Value;
-    let failed = |message: String, kind: &str, input: Value| Failure {
-        message,
-        kind: kind.to_string(),
-        input,
-    };
     if got.bytes == 0 {
-        return Err(failed(
-            "no response (the request failed or timed out)".into(),
-            "no_response",
-            Value::Null,
-        ));
+        return Err(Failure::NoResponse);
     }
-    let parse_error = || {
-        failed(
-            "API error: the reply could not be parsed".into(),
-            "parse",
-            Value::Null,
-        )
-    };
     let msg = match &got.events {
         _ if !got.sse => {
-            return Err(failed(
+            return Err(Failure::Refused {
+                kind: error_kind(&got.body),
                 // `[ -n "$err" ] || err="unreadable response"`
-                format!(
-                    "API error: {}",
-                    api_error(&got.body).unwrap_or_else(|| "unreadable response".into())
-                ),
-                &error_kind(&got.body),
-                Value::Null,
-            ));
+                message: api_error(&got.body).unwrap_or_else(|| "unreadable response".into()),
+            });
         }
-        None => return Err(parse_error()),
-        Some(events) => reassemble::message(events).map_err(|_| parse_error())?,
+        None => return Err(Failure::Parse),
+        Some(events) => reassemble::message(events).map_err(|_| Failure::Parse)?,
     };
     match or(&msg["error"]["message"], &Value::Null) {
         Value::Null => Ok(msg),
@@ -598,10 +636,11 @@ fn reply(got: &Received) -> Result<serde_json::Value, Failure> {
         // empty, once `$(..)` cuts its trailing newlines, is none either
         m => match stream::safe(&text(m)).trim_end_matches('\n') {
             "" => Ok(msg),
-            m => {
-                let message = format!("API error: {m}");
-                Err(failed(message, &error_kind(&msg.to_string()), msg))
-            }
+            m => Err(Failure::Stream {
+                kind: error_kind(&msg.to_string()),
+                message: m.to_string(),
+                folded: msg,
+            }),
         },
     }
 }

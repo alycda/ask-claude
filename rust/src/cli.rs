@@ -270,6 +270,12 @@ pub enum AgentCommand {
         #[arg(value_name = "session")]
         session: String,
     },
+    /// print a session's messages so far and exit
+    History {
+        /// session id or unique prefix
+        #[arg(value_name = "session")]
+        session: String,
+    },
     /// what the agent wrote; download the named ones
     Files {
         #[arg(value_name = "session")]

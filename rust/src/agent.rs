@@ -65,6 +65,7 @@ pub fn run(
             }
             return agent.chat(Some(id));
         }
+        Some(AgentCommand::History { session }) => return history(cfg, &sessions, session),
         Some(AgentCommand::Budget { session, cents }) => {
             return budget(cfg, &sessions, session, cents);
         }
@@ -254,6 +255,29 @@ fn archive(cfg: &config::Config, sessions: &Path, session: &str) -> i32 {
     let _ = std::fs::remove_file(sessions.join(&id));
     crate::chat::out(&format!("archived {id}\n"));
     0
+}
+
+/// `agent history`: the session's messages so far on stdout, as `agent
+/// resume` prints them on stderr before its first prompt, and nothing
+/// else: no chat follows, no stream is opened, no event is sent. The
+/// session first, then the key, as the other commands that name one. 1
+/// after an API error.
+fn history(cfg: &config::Config, sessions: &Path, session: &str) -> i32 {
+    let id = match named(sessions, session) {
+        Ok(id) => id,
+        Err(code) => return code,
+    };
+    let mut t = match connect(cfg) {
+        Ok(t) => t,
+        Err(code) => return code,
+    };
+    match messages(&mut *t, &id) {
+        Some(text) => {
+            crate::chat::out(&text);
+            0
+        }
+        None => 1,
+    }
 }
 
 /// `agent trace`: the Console URL of the session, in the workspace
@@ -618,15 +642,7 @@ impl<'a> Agent<'a> {
     /// `session_history`: the session's messages so far, from the API,
     /// as `you:` and `agent:` lines; None after the API error.
     fn history(&mut self, id: &str) -> Option<String> {
-        let path = format!("/sessions/{id}/events?types[]=user.message&types[]=agent.message");
-        let page = self.call("GET", &path, None);
-        if let Some(err) = api_error(&page) {
-            eprintln!("ask-claude: API error: {err}");
-            return None;
-        }
-        Some(session::history(
-            &serde_json::from_str(&page).unwrap_or_default(),
-        ))
+        messages(&mut *self.t, id)
     }
 
     /// `session_loop`: one turn per line until `/quit`, `/exit` or the end
@@ -1005,6 +1021,22 @@ fn request(t: &mut dyn Sessions, method: &str, path: &str, body: Option<&str>) -
         crate::failed(&e);
         NO_RESPONSE.to_string()
     })
+}
+
+/// `session_history`: the messages of session `id` so far, from the API,
+/// as `you:` and `agent:` lines; None after the API error, which is said.
+/// One reader for the chat's `/history`, `agent resume` and `agent
+/// history`, so the three cannot drift.
+fn messages(t: &mut dyn Sessions, id: &str) -> Option<String> {
+    let path = format!("/sessions/{id}/events?types[]=user.message&types[]=agent.message");
+    let page = request(t, "GET", &path, None);
+    if let Some(err) = api_error(&page) {
+        eprintln!("ask-claude: API error: {err}");
+        return None;
+    }
+    Some(session::history(
+        &serde_json::from_str(&page).unwrap_or_default(),
+    ))
 }
 
 /// The key (`need_key`), then the transport, for the commands that run no

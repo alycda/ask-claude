@@ -79,18 +79,21 @@ cmd agent display_order=18 args_override_self=#false help="a Managed Agents sess
     cmd resume display_order=11 args_override_self=#false help="continue a session" {
         arg <session> help="session id or unique prefix"
     }
-    cmd files display_order=12 args_override_self=#false help="what the agent wrote; download the named ones" {
+    cmd history display_order=12 args_override_self=#false help="print a session's messages so far and exit" {
+        arg <session> help="session id or unique prefix"
+    }
+    cmd files display_order=13 args_override_self=#false help="what the agent wrote; download the named ones" {
         arg <session>
         arg "[name]…" help="files to download into the current directory" required=#false var=#true var_min=0
     }
-    cmd budget display_order=13 args_override_self=#false help="change the spend cap of a session" {
+    cmd budget display_order=14 args_override_self=#false help="change the spend cap of a session" {
         arg <session>
         arg <cents> help="new cap at list price; 0 removes it, for good"
     }
-    cmd archive display_order=14 args_override_self=#false help="archive an idle session" {
+    cmd archive display_order=15 args_override_self=#false help="archive an idle session" {
         arg <session>
     }
-    cmd trace display_order=15 args_override_self=#false help="print the Console URL of a session" {
+    cmd trace display_order=16 args_override_self=#false help="print the Console URL of a session" {
         arg <session>
     }
 }

@@ -1,12 +1,28 @@
 //! U1: the server speaks MCP on stdio. It answers the handshake as
 //! ask-claude at the repository's version, lists the five reports as
 //! read-only tools that take an optional `since`, and exits 0 when its
-//! client closes stdin. No state is needed for any of it.
+//! client closes stdin. No state is needed for any of it. The server has
+//! other tools too (tests/agent.rs); what is pinned here is the reports.
 
 mod common;
 
-use common::{REPORTS, StateHome, names, version};
+use common::{REPORTS, Server, StateHome, names, version};
 use serde_json::{Value, json};
+
+/// The five reports as tools/list gives them: every one must be listed.
+fn reports(server: &mut Server) -> Vec<Value> {
+    let listed: Vec<Value> = server
+        .tools()
+        .into_iter()
+        .filter(|tool| REPORTS.contains(&tool["name"].as_str().unwrap_or_default()))
+        .collect();
+    let mut found = names(&listed);
+    found.sort();
+    let mut expected = REPORTS.map(String::from).to_vec();
+    expected.sort();
+    assert_eq!(found, expected, "the five reports are tools");
+    listed
+}
 
 #[test]
 fn u1_initialize_names_ask_claude_at_the_repository_version() {
@@ -21,14 +37,10 @@ fn u1_initialize_names_ask_claude_at_the_repository_version() {
 }
 
 #[test]
-fn u1_tools_are_the_five_reports() {
+fn u1_the_five_reports_are_tools() {
     let state = StateHome::new();
     let mut server = state.connect();
-    let mut listed = names(&server.tools());
-    listed.sort();
-    let mut expected = REPORTS.map(String::from).to_vec();
-    expected.sort();
-    assert_eq!(listed, expected);
+    assert_eq!(reports(&mut server).len(), REPORTS.len());
 }
 
 #[test]
@@ -58,7 +70,7 @@ fn is_string_schema(schema: &Value) -> bool {
 fn u1_every_report_takes_an_optional_since() {
     let state = StateHome::new();
     let mut server = state.connect();
-    for tool in server.tools() {
+    for tool in reports(&mut server) {
         let schema = &tool["inputSchema"];
         assert_eq!(schema["type"], "object", "{tool}");
         assert!(
@@ -79,7 +91,7 @@ fn u1_every_report_is_read_only_and_local() {
     // touches nothing outside this machine can be allowed without asking.
     let state = StateHome::new();
     let mut server = state.connect();
-    for tool in server.tools() {
+    for tool in reports(&mut server) {
         assert_eq!(tool["annotations"]["readOnlyHint"], true, "{tool}");
         assert_eq!(tool["annotations"]["openWorldHint"], false, "{tool}");
     }

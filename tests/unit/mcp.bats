@@ -14,11 +14,15 @@ MCP_BIN="${ASK_CLAUDE_MCP_BIN:-$ROOT/mcp/target/debug/ask-claude-mcp}"
     [ -x "$MCP_BIN" ]
 }
 
+# The server has other tools as well (mcp/tests/agent.rs); the five reports
+# must be among them, each one a custom tool that takes a since.
 @test "mcp: agent tools lists the five reports as custom tools for an agent" {
     run --separate-stderr "$BIN" agent tools --local-mcp "$MCP_BIN"
     [ "$status" -eq 0 ]
-    jq -e 'map(.name) | sort == ["advisor_spend", "cache_hit_by_model", "refusals_by_category", "seconds_by_model", "tokens_by_chat"]' <<<"$output"
-    jq -e 'all(.[]; .type == "custom" and .input_schema.type == "object" and (.input_schema.properties | has("since")))' <<<"$output"
+    jq -e '["advisor_spend", "cache_hit_by_model", "refusals_by_category", "seconds_by_model", "tokens_by_chat"] as $reports
+        | [.[] | select(.name as $n | $reports | index($n))]
+        | (map(.name) | sort) == $reports
+          and all(.[]; .type == "custom" and .input_schema.type == "object" and (.input_schema.properties | has("since")))' <<<"$output"
 }
 
 # The session in tests/fixtures/mcp/session: turn 1 calls the custom tool

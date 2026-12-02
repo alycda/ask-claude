@@ -423,3 +423,52 @@ fn a_binary_that_cannot_be_run_is_a_tool_error_and_the_server_goes_on() {
     assert!(why.contains("/nonexistent/ask-claude"), "{why}");
     assert!(!run.server.tools().is_empty(), "the server still answers");
 }
+
+#[test]
+fn agent_start_mounts_the_repository_the_servers_environment_names() {
+    // a mounted repository's root .claude/skills are loaded at session start
+    let mut run = Run::with(
+        "detach",
+        &[
+            ("ASK_CLAUDE_MCP_REPO", Some("owner/name@main")),
+            ("GITHUB_TOKEN", Some("ghp_FIXTURE")),
+        ],
+    );
+    run.text("agent_start", json!({"prompt": "ping", "budget_cents": 50}));
+    let requests = run.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert_eq!(
+        requests[0]["resources"],
+        json!([{"type": "github_repository", "url": "https://github.com/owner/name",
+                "mount_path": "/workspace/name", "authorization_token": "ghp_FIXTURE",
+                "checkout": {"type": "branch", "name": "main"}}])
+    );
+}
+
+#[test]
+fn agent_start_a_call_cannot_name_a_repository() {
+    // its skills would be instructions to the agent: the server's choice only
+    let mut run = Run::with("detach", &[("GITHUB_TOKEN", Some("ghp_FIXTURE"))]);
+    run.text(
+        "agent_start",
+        json!({"prompt": "ping", "budget_cents": 50, "repo": "someone/else",
+               "repository": "someone/else", "resources": [{"type": "github_repository"}]}),
+    );
+    let requests = run.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert!(requests[0].get("resources").is_none(), "{}", requests[0]);
+}
+
+#[test]
+fn agent_start_an_empty_repository_variable_mounts_nothing() {
+    let mut run = Run::with("detach", &[("ASK_CLAUDE_MCP_REPO", Some(""))]);
+    run.text("agent_start", json!({"prompt": "ping", "budget_cents": 50}));
+    assert!(run.requests()[0].get("resources").is_none());
+}
+
+#[test]
+fn agent_start_a_repository_without_a_token_is_refused() {
+    let mut run = Run::with("detach", &[("ASK_CLAUDE_MCP_REPO", Some("owner/name"))]);
+    let why = run.refused("agent_start", json!({"prompt": "ping", "budget_cents": 50}));
+    assert!(why.contains("GITHUB_TOKEN"), "{why}");
+}

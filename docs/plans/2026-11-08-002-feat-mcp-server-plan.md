@@ -113,6 +113,8 @@ none of it:
 | `ANTHROPIC_API_KEY` | the key; never an argument of a call |
 | `ASK_CLAUDE_AGENT`, `ASK_CLAUDE_ENVIRONMENT` | which agent a start runs, and where |
 | `ASK_CLAUDE_MCP_MAX_BUDGET` | the most one `agent_start` may ask for, in cents; 100 when unset |
+| `ASK_CLAUDE_MCP_REPO` | a GitHub repository every start mounts (`owner/name[@branch]`), whose root `.claude/skills` the agent loads; none when unset |
+| `GITHUB_TOKEN` | a token that can read that repository; a start is refused without it |
 
 `agent_start` returns the session id at once. `agent_resume` waits for the
 turn, which can take minutes; a client with a short tool timeout should

@@ -121,9 +121,20 @@ pub fn run(bin: &OsString, args: &[&str]) -> Result<Ran, String> {
     })
 }
 
-/// `agent --detach --budget <cents> -- <prompt>`.
-pub fn start_args<'a>(cents: &'a str, prompt: &'a str) -> [&'a str; 6] {
-    ["agent", "--detach", "--budget", cents, "--", prompt]
+/// The variable that names the repository every start mounts.
+pub const REPO_VAR: &str = "ASK_CLAUDE_MCP_REPO";
+
+/// `agent --detach --budget <cents> [--repo <repo>] -- <prompt>`. The
+/// repository is the server's (`ASK_CLAUDE_MCP_REPO`), never a call's: the
+/// skills in its root `.claude/skills` are instructions to the agent. An
+/// empty one is none.
+pub fn start_args<'a>(cents: &'a str, repo: Option<&'a str>, prompt: &'a str) -> Vec<&'a str> {
+    let mut args = vec!["agent", "--detach", "--budget", cents];
+    if let Some(repo) = repo.filter(|repo| !repo.is_empty()) {
+        args.extend(["--repo", repo]);
+    }
+    args.extend(["--", prompt]);
+    args
 }
 
 /// `agent resume <session> -- <prompt>`.
@@ -172,6 +183,29 @@ mod tests {
         assert_eq!(ceiling(Some("250")), Ok(250));
         for bad in ["", "abc", "1.5", "-5", "+5"] {
             assert!(ceiling(Some(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_start_names_the_repository_before_the_prompt_or_not_at_all() {
+        assert_eq!(
+            start_args("50", Some("owner/name"), "--repo x"),
+            [
+                "agent",
+                "--detach",
+                "--budget",
+                "50",
+                "--repo",
+                "owner/name",
+                "--",
+                "--repo x"
+            ]
+        );
+        for none in [None, Some("")] {
+            assert_eq!(
+                start_args("50", none, "ping"),
+                ["agent", "--detach", "--budget", "50", "--", "ping"]
+            );
         }
     }
 

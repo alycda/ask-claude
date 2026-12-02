@@ -72,7 +72,8 @@ fn start(
     let prompt = agent::prompt(prompt)?;
     let ceiling = agent::ceiling(std::env::var(agent::CEILING_VAR).ok().as_deref())?;
     let cents = agent::budget(*budget_cents, ceiling)?.to_string();
-    let id = printed(&agent::start_args(&cents, prompt))?;
+    let repo = std::env::var(agent::REPO_VAR).ok();
+    let id = printed(&agent::start_args(&cents, repo.as_deref(), prompt))?;
     Ok(serde_json::json!({"session": agent::session(id.trim())?}))
 }
 

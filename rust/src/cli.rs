@@ -264,11 +264,14 @@ pub enum AgentCommand {
     List,
     /// the --local-mcp server's tools as custom tool definitions, for the agent
     Tools,
-    /// continue a session
+    /// continue a session: a chat, or one turn with a prompt
     Resume {
         /// session id or unique prefix
         #[arg(value_name = "session")]
         session: String,
+        /// one turn on the session, then exit with its status
+        #[arg(value_name = "prompt")]
+        prompt: Option<String>,
     },
     /// print a session's messages so far and exit
     History {

@@ -76,8 +76,9 @@ cmd agent display_order=18 args_override_self=#false help="a Managed Agents sess
     arg "[prompt]" help="one shot in a new session" required=#false
     cmd list display_order=9 args_override_self=#false help="sessions, newest first"
     cmd tools display_order=10 args_override_self=#false help="the --local-mcp server's tools as custom tool definitions, for the agent"
-    cmd resume display_order=11 args_override_self=#false help="continue a session" {
+    cmd resume display_order=11 args_override_self=#false help="continue a session: a chat, or one turn with a prompt" {
         arg <session> help="session id or unique prefix"
+        arg "[prompt]" help="one turn on the session, then exit with its status" required=#false
     }
     cmd history display_order=12 args_override_self=#false help="print a session's messages so far and exit" {
         arg <session> help="session id or unique prefix"

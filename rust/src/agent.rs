@@ -49,7 +49,7 @@ pub fn run(
     match &args.command {
         None => {}
         Some(AgentCommand::List) => return list(cfg),
-        Some(AgentCommand::Resume { session }) => {
+        Some(AgentCommand::Resume { session, prompt }) => {
             // the session first, as `agent resume` finds it before the checks
             let id = match session::find(&sessions, session) {
                 Ok(id) => id,
@@ -59,6 +59,13 @@ pub fn run(
                 Ok(agent) => agent,
                 Err(code) => return code,
             };
+            // an empty prompt is no prompt, as everywhere (`Cli::parse_args`
+            // does this for the flags it can reach; this one is nested)
+            if let Some(prompt) = prompt.as_deref().filter(|p| !p.is_empty()) {
+                // one turn and its status: no chat, so nothing is read from
+                // stdin and none of the chat's lines are printed
+                return agent.turn(&id, Some(user_message(prompt)));
+            }
             eprintln!("resuming {id}");
             if let Some(text) = agent.history(&id) {
                 eprint!("{text}");

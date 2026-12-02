@@ -243,6 +243,7 @@ ask-claude agent --detach "one question" start a session, print its id, exit
 ask-claude agent history <sesn|prefix>   what a session has said so far
 ask-claude agent list                    sessions on the account, newest first
 ask-claude agent resume <sesn|prefix>    continue one
+ask-claude agent resume <sesn> "prompt"  one more turn on it, then exit
 ask-claude agent files <sesn> [name]... what the agent wrote; download the named ones
 ask-claude agent budget <sesn> <cents>  change the cap (0 removes it, for good)
 ask-claude agent archive <sesn>          archive an idle session

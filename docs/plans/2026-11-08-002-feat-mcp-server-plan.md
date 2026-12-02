@@ -17,7 +17,7 @@ HTTP, a recording mode for `--mcp` and `second_opinion` come after it, as
 TODO commits in the same stack.
 
 It comes before the Rust port of the script (phase 4) and does not wait for
-it: the reports read files, and the later agent tools run the script, the
+it: the reports read files, and the later agent tools run the binary (the script until 0.4.0 removed it), the
 one implementation, until the port's R6/R7 can replace it.
 
 ---
@@ -29,7 +29,7 @@ one implementation, until the port's R6/R7 can replace it.
 | Backend | the agent tools run the bash script; local state is read directly | one implementation of the API calls; the replay seam tests both |
 | First transport | stdio | no auth to design yet; the client that starts the server is the only one that reaches it |
 | First scope | local state: 5 reports, chats and log as resources | no key, no network, no spend |
-| `agent_start` | returns once the session exists | needs `agent --detach` and `agent history` in the script first |
+| `agent_start` | returns once the session exists | needs `agent --detach` and `agent history`, built in the binary (the script is gone since 0.4.0) |
 | Crate | `mcp/`, its own crate, not in `rust/` | no conflict with the port's line; a workspace can join them after R8 |
 | Oracle | the README's jq queries, verbatim in `tests/fixtures/mcp/reports/*.jq` | the goldens are jq's output; `mcp-reports.bats` keeps README and fixtures equal |
 | Test seam | a black-box JSON-RPC client over stdio (`mcp/tests/common`) | the tests pin the wire, not rmcp's types, which move fast |
@@ -96,8 +96,8 @@ TODO commits only; each becomes test/feat pairs when it is next.
 | TODO | Needs |
 | --- | --- |
 | TODO(decision): the HTTP transport, and who may call it | a decision on auth (bearer for `--mcp`, OAuth for claude.ai) and on what HTTP may serve |
-| TODO: `agent --detach` and `agent history` in the script | bats test/feat pairs, spec entries |
-| TODO: the agent tools, over the script | the TODO above; HTTP needs the auth decision |
+| `agent --detach` and `agent history` | done: two bats test/feat pairs in the binary, spec entries |
+| TODO: the agent tools, over the binary | `--detach` and `history` above; HTTP needs the auth decision |
 | TODO: a recording mode, the fixture for `--mcp` | HTTP |
 | TODO: `second_opinion`, after the port's R7 | the `Provider` trait |
 | TODO: version(0.5.0) | the above |

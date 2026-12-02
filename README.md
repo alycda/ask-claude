@@ -239,6 +239,8 @@ MCP servers, as the agent you made allows. The API keeps the transcript.
 ```sh
 ask-claude agent "one question"          one shot in a new session
 ask-claude agent                         chat; /new, /history, /quit
+ask-claude agent --detach "one question" start a session, print its id, exit
+ask-claude agent history <sesn|prefix>   what a session has said so far
 ask-claude agent list                    sessions on the account, newest first
 ask-claude agent resume <sesn|prefix>    continue one
 ask-claude agent files <sesn> [name]... what the agent wrote; download the named ones
@@ -268,6 +270,13 @@ of tokens, and web searches at $10 per 1,000; the usage line shows cost so far. 
 tool its policy marks *ask*, ask-claude asks you (`y`, `n`, `a` for the rest
 of the run) and denies when there is no terminal. A custom tool on the
 agent is answered with an error unless `--local-mcp` runs it (below).
+
+`--detach` starts the session and returns at once: the turn runs on
+Anthropic's side, and `agent history <sesn>` prints what it has said when you
+come back (`agent list` shows whether it is still running). Nobody is at the
+terminal of a detached session, so it takes a prompt and no chat, and
+`--local-mcp` is refused with it: a session that asks for a custom tool or a
+confirmation would wait until it is archived. Its budget still applies.
 
 ### Local tools: `--local-mcp`
 

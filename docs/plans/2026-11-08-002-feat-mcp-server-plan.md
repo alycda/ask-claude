@@ -97,10 +97,26 @@ TODO commits only; each becomes test/feat pairs when it is next.
 | --- | --- |
 | TODO(decision): the HTTP transport, and who may call it | a decision on auth (bearer for `--mcp`, OAuth for claude.ai) and on what HTTP may serve |
 | `agent --detach` and `agent history` | done: two bats test/feat pairs in the binary, spec entries |
-| TODO: the agent tools, over the binary | `--detach` and `history` above; HTTP needs the auth decision |
+| the agent tools, over the binary | `agent_start`, `agent_status`, `agent_result`, `agent_resume` done (`mcp/tests/agent.rs`); `agent_files`, `agent_budget`, `agent_archive`, `agent_trace` still TODO; HTTP needs the auth decision |
 | TODO: a recording mode, the fixture for `--mcp` | HTTP |
 | TODO: `second_opinion`, after the port's R7 | the `Provider` trait |
 | TODO: version(0.5.0) | the above |
+
+### The agent tools' environment
+
+The server passes its own environment to the binary, and a call supplies
+none of it:
+
+| Variable | Use |
+|---|---|
+| `ASK_CLAUDE_BIN` | the binary to run; `ask-claude` on PATH when unset |
+| `ANTHROPIC_API_KEY` | the key; never an argument of a call |
+| `ASK_CLAUDE_AGENT`, `ASK_CLAUDE_ENVIRONMENT` | which agent a start runs, and where |
+| `ASK_CLAUDE_MCP_MAX_BUDGET` | the most one `agent_start` may ask for, in cents; 100 when unset |
+
+`agent_start` returns the session id at once. `agent_resume` waits for the
+turn, which can take minutes; a client with a short tool timeout should
+start a new session instead, or read the reply later with `agent_result`.
 
 ## Out of scope
 

@@ -148,8 +148,12 @@ the commits here, each a red test and an empty TODO the feat replaces.
 five event-log queries as tools (jq is the oracle), U3 `since`, U4 a
 missing, empty or torn log, U5 the state-dir gate on the read side, U6 the
 chats and the log as resources. 0.5.0, TODOs only: HTTP and its auth
-decision, the agent tools over the binary, a recording mode for `--mcp`, and
-`second_opinion` after R7. `agent --detach` and `agent history`, which the
+decision, the other four agent tools (files, budget, archive, trace), a
+recording mode for `--mcp`, and `second_opinion` after R7. Four agent tools
+are built over the binary, ahead of 0.4.0's own U5 and U6: `agent_start`,
+`agent_status`, `agent_result` and `agent_resume` (`mcp/tests/agent.rs`),
+with `agent resume <session> <prompt>` in the binary for the last of them
+(`tests/unit/agent-resume.bats`). `agent --detach` and `agent history`, which the
 agent tools need, are built: two test/feat pairs in the binary
 (`tests/unit/agent-detach.bats`, `tests/unit/agent-history.bats`), since
 0.4.0 removed the script they were planned for. A crate of its own in `mcp/`, ahead of the port and not waiting

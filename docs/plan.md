@@ -140,6 +140,27 @@ per-turn seam (`ASK_CLAUDE_REPLAY` as a directory of turns) is the bats
 seam for all of it, and the Rust `Provider` trait gains a `Sessions`
 transport at R7.
 
+## Phase 3c: the MCP server (0.4.x)
+
+Planned in `docs/plans/2026-11-08-002-feat-mcp-server-plan.md`; its units are
+the commits here, each a red test and an empty TODO the feat replaces.
+0.4.0, local state over stdio: U1 handshake and tool list, U2 the README's
+five event-log queries as tools (jq is the oracle), U3 `since`, U4 a
+missing, empty or torn log, U5 the state-dir gate on the read side, U6 the
+chats and the log as resources. Then, TODOs only: HTTP and its auth
+decision, the other four agent tools (files, budget, archive, trace) and a
+recording mode for `--mcp`, which needs HTTP. `second_opinion` is built: one turn on another
+model family, a one shot of the binary (`mcp/tests/second_opinion.rs`), now
+that R7 gave it `-p openai`. Four agent tools
+are built over the binary, ahead of 0.4.0's own U5 and U6: `agent_start`,
+`agent_status`, `agent_result` and `agent_resume` (`mcp/tests/agent.rs`),
+with `agent resume <session> <prompt>` in the binary for the last of them
+(`tests/unit/agent-resume.bats`). `agent --detach` and `agent history`, which the
+agent tools need, are built: two test/feat pairs in the binary
+(`tests/unit/agent-detach.bats`, `tests/unit/agent-history.bats`), since
+0.4.0 removed the script they were planned for. A crate of its own in `mcp/`, ahead of the port and not waiting
+for it.
+
 ## Phase 4: Rust port
 
 Crate `ask-claude` in `rust/` (own line, merged when it reaches parity). The

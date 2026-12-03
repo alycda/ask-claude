@@ -44,10 +44,13 @@ lint-bash:
     printf '%s\n' "${files[@]}"
     shellcheck -x "${files[@]}"
 
+# Skips the tests tagged mcp, which need the MCP server built (`just
+# mcp-bats` builds it and runs them).
+
 # offline: bats over recorded fixtures (tests/unit) against the debug build, no key needed
 [group('bash')]
 unit-tests: build
-    bats tests/unit
+    bats --filter-tags '!mcp' tests/unit
 
 # the GitHub Actions workflows; mise fetches actionlint, so mise.toml stays the project's own toolchain
 [group('ci')]
@@ -190,3 +193,37 @@ check-spec: build
     set -euo pipefail
     diff -u ask-claude.usage.kdl <(rust/target/debug/ask-claude --usage-spec) \
         || { echo "check-spec: ask-claude.usage.kdl is stale; run \`just spec\` and commit it" >&2; exit 1; }
+
+# ---- the MCP server (mcp/; docs/plans/2026-11-08-002-feat-mcp-server-plan.md)
+# cargo comes from mise's rust, through `mise exec`, so the shims need no
+# global version.
+
+# build the MCP server (debug)
+[group('mcp')]
+[working-directory: 'mcp']
+mcp-build:
+    cargo build
+
+# the MCP server's tests: the reports against the jq goldens, the protocol over stdio
+[group('mcp')]
+[working-directory: 'mcp']
+mcp-test: build
+    cargo test
+
+# fmt --check and clippy over the MCP server and its tests
+[group('mcp')]
+[working-directory: 'mcp']
+mcp-lint:
+    cargo fmt --check
+    cargo clippy --all-targets -- -D warnings
+
+# the bats tests tagged mcp: the script's own --local-mcp client against the server
+[group('mcp')]
+mcp-bats: mcp-build
+    ASK_CLAUDE_MCP_BIN="{{ justfile_directory() }}/mcp/target/debug/ask-claude-mcp" bats --filter-tags mcp tests/unit
+
+# the server on this terminal's stdio; Claude Code: claude mcp add ask-claude -- <repo>/mcp/target/debug/ask-claude-mcp
+[group('mcp')]
+[working-directory: 'mcp/target/debug']
+mcp: mcp-build
+    ask-claude-mcp

@@ -41,10 +41,15 @@ pub fn run(
         return crate::refuse("agent runs Managed Agents sessions, which only -p anthropic has");
     }
     let sessions = state.join("sessions");
+    if args.detach
+        && let Some(refused) = detach_refused(args)
+    {
+        return crate::refuse(refused);
+    }
     match &args.command {
         None => {}
         Some(AgentCommand::List) => return list(cfg),
-        Some(AgentCommand::Resume { session }) => {
+        Some(AgentCommand::Resume { session, prompt }) => {
             // the session first, as `agent resume` finds it before the checks
             let id = match session::find(&sessions, session) {
                 Ok(id) => id,
@@ -54,12 +59,20 @@ pub fn run(
                 Ok(agent) => agent,
                 Err(code) => return code,
             };
+            // an empty prompt is no prompt, as everywhere (`Cli::parse_args`
+            // does this for the flags it can reach; this one is nested)
+            if let Some(prompt) = prompt.as_deref().filter(|p| !p.is_empty()) {
+                // one turn and its status: no chat, so nothing is read from
+                // stdin and none of the chat's lines are printed
+                return agent.turn(&id, Some(user_message(prompt)));
+            }
             eprintln!("resuming {id}");
             if let Some(text) = agent.history(&id) {
                 eprint!("{text}");
             }
             return agent.chat(Some(id));
         }
+        Some(AgentCommand::History { session }) => return history(cfg, &sessions, session),
         Some(AgentCommand::Budget { session, cents }) => {
             return budget(cfg, &sessions, session, cents);
         }
@@ -80,9 +93,30 @@ pub fn run(
         return 1;
     }
     match &args.prompt {
+        Some(prompt) if args.detach => agent.detached(prompt),
         Some(prompt) => agent.one_shot(prompt),
         None => agent.chat(None),
     }
+}
+
+/// Why `--detach` cannot start this run, or None. Checked before the key
+/// and before a `--local-mcp` server starts: a detached session has nobody
+/// at the terminal, so it takes no chat, and nobody to answer a custom tool
+/// or a confirmation, so one that asks for either waits until it is
+/// archived.
+fn detach_refused(args: &AgentArgs) -> Option<&'static str> {
+    if args.command.is_some() {
+        return Some("--detach starts a session: it takes a prompt, not a command");
+    }
+    if args.prompt.is_none() {
+        return Some("--detach needs a prompt: nobody is there to type one");
+    }
+    if args.local_mcp.is_some() {
+        return Some(
+            "--detach cannot run with --local-mcp (or ASK_CLAUDE_LOCAL_MCP): nobody would answer its tools",
+        );
+    }
+    None
 }
 
 /// `agent list`, `session_list`: the API's sessions, newest first, one
@@ -228,6 +262,29 @@ fn archive(cfg: &config::Config, sessions: &Path, session: &str) -> i32 {
     let _ = std::fs::remove_file(sessions.join(&id));
     crate::chat::out(&format!("archived {id}\n"));
     0
+}
+
+/// `agent history`: the session's messages so far on stdout, as `agent
+/// resume` prints them on stderr before its first prompt, and nothing
+/// else: no chat follows, no stream is opened, no event is sent. The
+/// session first, then the key, as the other commands that name one. 1
+/// after an API error.
+fn history(cfg: &config::Config, sessions: &Path, session: &str) -> i32 {
+    let id = match named(sessions, session) {
+        Ok(id) => id,
+        Err(code) => return code,
+    };
+    let mut t = match connect(cfg) {
+        Ok(t) => t,
+        Err(code) => return code,
+    };
+    match messages(&mut *t, &id) {
+        Some(text) => {
+            crate::chat::out(&text);
+            0
+        }
+        None => 1,
+    }
 }
 
 /// `agent trace`: the Console URL of the session, in the workspace
@@ -592,15 +649,7 @@ impl<'a> Agent<'a> {
     /// `session_history`: the session's messages so far, from the API,
     /// as `you:` and `agent:` lines; None after the API error.
     fn history(&mut self, id: &str) -> Option<String> {
-        let path = format!("/sessions/{id}/events?types[]=user.message&types[]=agent.message");
-        let page = self.call("GET", &path, None);
-        if let Some(err) = api_error(&page) {
-            eprintln!("ask-claude: API error: {err}");
-            return None;
-        }
-        Some(session::history(
-            &serde_json::from_str(&page).unwrap_or_default(),
-        ))
+        messages(&mut *self.t, id)
     }
 
     /// `session_loop`: one turn per line until `/quit`, `/exit` or the end
@@ -676,6 +725,22 @@ impl<'a> Agent<'a> {
             self.remember(&id);
         }
         rc
+    }
+
+    /// `agent --detach`: a new session whose first event is the prompt,
+    /// remembered, its id on stdout, and no stream opened: the turn runs on
+    /// Anthropic's side and `agent history` reads it later. Nothing on
+    /// stderr when it works, since there is no turn to report on. 1 after
+    /// the API's refusal, 130 after a signal during the create.
+    fn detached(&mut self, prompt: &str) -> i32 {
+        let Some(id) = self.create(prompt) else {
+            return if transport::interrupted() { 130 } else { 1 };
+        };
+        // remembered although no turn has ended: the id on stdout is the
+        // only other record, and a caller that lost it could not resume
+        self.remember(&id);
+        crate::chat::out(&format!("{id}\n"));
+        0
     }
 
     /// `session_create`: POST /v1/sessions with the prompt as its first
@@ -963,6 +1028,22 @@ fn request(t: &mut dyn Sessions, method: &str, path: &str, body: Option<&str>) -
         crate::failed(&e);
         NO_RESPONSE.to_string()
     })
+}
+
+/// `session_history`: the messages of session `id` so far, from the API,
+/// as `you:` and `agent:` lines; None after the API error, which is said.
+/// One reader for the chat's `/history`, `agent resume` and `agent
+/// history`, so the three cannot drift.
+fn messages(t: &mut dyn Sessions, id: &str) -> Option<String> {
+    let path = format!("/sessions/{id}/events?types[]=user.message&types[]=agent.message");
+    let page = request(t, "GET", &path, None);
+    if let Some(err) = api_error(&page) {
+        eprintln!("ask-claude: API error: {err}");
+        return None;
+    }
+    Some(session::history(
+        &serde_json::from_str(&page).unwrap_or_default(),
+    ))
 }
 
 /// The key (`need_key`), then the transport, for the commands that run no

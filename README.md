@@ -236,11 +236,14 @@ jq -s 'map(select(.advisor != null)) | group_by(.advisor.model) | map({advisor: 
 session: an Anthropic-run sandbox with network, packages, web tools and
 MCP servers, as the agent you made allows. The API keeps the transcript.
 
-```
+```sh
 ask-claude agent "one question"          one shot in a new session
 ask-claude agent                         chat; /new, /history, /quit
+ask-claude agent --detach "one question" start a session, print its id, exit
+ask-claude agent history <sesn|prefix>   what a session has said so far
 ask-claude agent list                    sessions on the account, newest first
 ask-claude agent resume <sesn|prefix>    continue one
+ask-claude agent resume <sesn> "prompt"  one more turn on it, then exit
 ask-claude agent files <sesn> [name]... what the agent wrote; download the named ones
 ask-claude agent budget <sesn> <cents>  change the cap (0 removes it, for good)
 ask-claude agent archive <sesn>          archive an idle session
@@ -255,7 +258,7 @@ trust it). `just environments` and `just agents` print their ids. Put them in
 `.env` or pass `--environment` and `--agent`:
 
 | Variable | Use |
-|---|---|
+| --- | --- |
 | `ASK_CLAUDE_AGENT` | the agent id, `--agent` overrides |
 | `ASK_CLAUDE_ENVIRONMENT` | the environment id, `--environment` overrides |
 | `ASK_CLAUDE_CONFIRM` | `ask` (default), `allow`, or `deny` for tool confirmations |
@@ -263,11 +266,19 @@ trust it). `just environments` and `just agents` print their ids. Put them in
 | `ASK_CLAUDE_LOCAL_MCP_TIMEOUT` | seconds to wait for one local tool call, 120 by default |
 
 Every session gets a budget, 100 cents at list price unless `--budget` says
-otherwise (`0` for none). Session time bills at $0.08 per active hour on top
+otherwise (`0` for none). The budget is where the session stops, not a hard
+limit: the request under way when it is reached still finishes and is billed. Session time bills at $0.08 per active hour on top
 of tokens, and web searches at $10 per 1,000; the usage line shows cost so far. When the agent wants to run a
 tool its policy marks *ask*, ask-claude asks you (`y`, `n`, `a` for the rest
 of the run) and denies when there is no terminal. A custom tool on the
 agent is answered with an error unless `--local-mcp` runs it (below).
+
+`--detach` starts the session and returns at once: the turn runs on
+Anthropic's side, and `agent history <sesn>` prints what it has said when you
+come back (`agent list` shows whether it is still running). Nobody is at the
+terminal of a detached session, so it takes a prompt and no chat, and
+`--local-mcp` is refused with it: a session that asks for a custom tool or a
+confirmation would wait until it is archived. Its budget still applies.
 
 ### Local tools: `--local-mcp`
 

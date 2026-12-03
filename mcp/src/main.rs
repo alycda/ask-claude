@@ -25,7 +25,7 @@ struct Since {
 struct Start {
     /// what the agent should do, in full: it starts with nothing else
     prompt: String,
-    /// spend cap for this session in US cents at list price, at least 1; the server has a ceiling
+    /// where the session stops starting new work, in US cents at list price, at least 1; not a hard limit: the request under way still finishes. The server has a ceiling
     budget_cents: i64,
 }
 
@@ -144,7 +144,7 @@ impl AskClaude {
     }
 
     #[tool(
-        description = "Start a Managed Agents session on the prompt and answer with its id at once; the agent works on Anthropic's side, in its own sandbox, with the skills and tools its configuration gives it. Costs money, up to budget_cents. Read it later with agent_status and agent_result.",
+        description = "Start a Managed Agents session on the prompt and answer with its id at once; the agent works on Anthropic's side, in its own sandbox, with the skills and tools its configuration gives it. Costs money: the session stops once its cost reaches budget_cents, but the request under way still finishes and is billed, so the final cost can end above budget_cents. Read it later with agent_status and agent_result.",
         annotations(read_only_hint = false, open_world_hint = true)
     )]
     fn agent_start(

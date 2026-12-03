@@ -266,7 +266,8 @@ trust it). `just environments` and `just agents` print their ids. Put them in
 | `ASK_CLAUDE_LOCAL_MCP_TIMEOUT` | seconds to wait for one local tool call, 120 by default |
 
 Every session gets a budget, 100 cents at list price unless `--budget` says
-otherwise (`0` for none). Session time bills at $0.08 per active hour on top
+otherwise (`0` for none). The budget is where the session stops, not a hard
+limit: the request under way when it is reached still finishes and is billed. Session time bills at $0.08 per active hour on top
 of tokens, and web searches at $10 per 1,000; the usage line shows cost so far. When the agent wants to run a
 tool its policy marks *ask*, ask-claude asks you (`y`, `n`, `a` for the rest
 of the run) and denies when there is no terminal. A custom tool on the

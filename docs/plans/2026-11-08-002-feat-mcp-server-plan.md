@@ -112,9 +112,13 @@ none of it:
 | `ASK_CLAUDE_BIN` | the binary to run; `ask-claude` on PATH when unset |
 | `ANTHROPIC_API_KEY` | the key; never an argument of a call |
 | `ASK_CLAUDE_AGENT`, `ASK_CLAUDE_ENVIRONMENT` | which agent a start runs, and where |
-| `ASK_CLAUDE_MCP_MAX_BUDGET` | the most one `agent_start` may ask for, in cents; 100 when unset |
+| `ASK_CLAUDE_MCP_MAX_BUDGET` | the most one `agent_start` may ask for, in cents; 100 when unset. Not the most a session can cost: see below |
 | `ASK_CLAUDE_MCP_REPO` | a GitHub repository every start mounts (`owner/name[@branch]`), whose root `.claude/skills` the agent loads; none when unset |
 | `GITHUB_TOKEN` | a token that can read that repository; a start is refused without it |
+
+A budget is where a session stops starting new work, not a hard limit: the
+request under way when it is crossed still finishes and is billed (31 cents
+on a cap of 25, 2026-12-02). `agent_start` says so in its description.
 
 `agent_start` returns the session id at once. `agent_resume` waits for the
 turn, which can take minutes; a client with a short tool timeout should

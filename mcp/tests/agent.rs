@@ -165,6 +165,21 @@ fn agent_tools_say_what_they_do() {
 }
 
 #[test]
+fn agent_start_says_its_budget_can_be_exceeded() {
+    // the API stops a session after the request that crosses the cap, not
+    // before it: 31 cents were spent on a cap of 25
+    let mut run = Run::new("detach");
+    let tool = run.tool("agent_start");
+    let description = tool["description"].as_str().unwrap_or_default();
+    assert!(!description.contains("up to budget_cents"), "{description}");
+    assert!(description.contains("can end above budget_cents"), "{description}");
+    let cap = tool["inputSchema"]["properties"]["budget_cents"]["description"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(cap.contains("not a hard limit"), "{cap}");
+}
+
+#[test]
 fn agent_start_spends_money_so_a_client_asks_first() {
     // not read-only, and it reaches past this machine: a client that reads
     // the hints asks before each call

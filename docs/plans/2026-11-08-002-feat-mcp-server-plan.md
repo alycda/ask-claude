@@ -99,8 +99,8 @@ TODO commits only; each becomes test/feat pairs when it is next.
 | `agent --detach` and `agent history` | done: two bats test/feat pairs in the binary, spec entries |
 | the agent tools, over the binary | `agent_start`, `agent_status`, `agent_result`, `agent_resume` done (`mcp/tests/agent.rs`); `agent_files`, `agent_budget`, `agent_archive`, `agent_trace` still TODO; HTTP needs the auth decision |
 | TODO: a recording mode, the fixture for `--mcp` | HTTP |
-| TODO: `second_opinion`, after the port's R7 | the `Provider` trait |
-| TODO: version(0.5.0) | the above |
+| `second_opinion` | done (`mcp/tests/second_opinion.rs`): a one shot of the binary, `-p openai` or `-p anthropic`; R7 gave the binary both shapes |
+| TODO: version | U3 to U6 green, the HTTP decision and what it unblocks; `just bump` names the number (main's 0.4.0 took the one planned here) |
 
 ### The agent tools' environment
 
@@ -115,10 +115,17 @@ none of it:
 | `ASK_CLAUDE_MCP_MAX_BUDGET` | the most one `agent_start` may ask for, in cents; 100 when unset. Not the most a session can cost: see below |
 | `ASK_CLAUDE_MCP_REPO` | a GitHub repository every start mounts (`owner/name[@branch]`), whose root `.claude/skills` the agent loads; none when unset |
 | `GITHUB_TOKEN` | a token that can read that repository; a start is refused without it |
+| `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL` | `second_opinion`'s key, API root (e.g. `https://api.venice.ai/api/v1`) and default model for `-p openai`; never arguments of a call |
+| `ANTHROPIC_BASE_URL` | `second_opinion`'s API root for `-p anthropic`, as for every run of the binary |
 
 A budget is where a session stops starting new work, not a hard limit: the
 request under way when it is crossed still finishes and is billed (31 cents
 on a cap of 25, 2026-12-02). `agent_start` says so in its description.
+
+`second_opinion` takes a prompt and, optionally, a provider (`openai`
+unless named) and a model; the base URL and the key are the server's, so a
+call cannot send the key elsewhere. The turn is saved as a chat and logged,
+like any one shot.
 
 `agent_start` returns the session id at once. `agent_resume` waits for the
 turn, which can take minutes; a client with a short tool timeout should

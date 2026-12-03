@@ -147,9 +147,11 @@ the commits here, each a red test and an empty TODO the feat replaces.
 0.4.0, local state over stdio: U1 handshake and tool list, U2 the README's
 five event-log queries as tools (jq is the oracle), U3 `since`, U4 a
 missing, empty or torn log, U5 the state-dir gate on the read side, U6 the
-chats and the log as resources. 0.5.0, TODOs only: HTTP and its auth
-decision, the other four agent tools (files, budget, archive, trace), a
-recording mode for `--mcp`, and `second_opinion` after R7. Four agent tools
+chats and the log as resources. Then, TODOs only: HTTP and its auth
+decision, the other four agent tools (files, budget, archive, trace) and a
+recording mode for `--mcp`, which needs HTTP. `second_opinion` is built: one turn on another
+model family, a one shot of the binary (`mcp/tests/second_opinion.rs`), now
+that R7 gave it `-p openai`. Four agent tools
 are built over the binary, ahead of 0.4.0's own U5 and U6: `agent_start`,
 `agent_status`, `agent_result` and `agent_resume` (`mcp/tests/agent.rs`),
 with `agent resume <session> <prompt>` in the binary for the last of them

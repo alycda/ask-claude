@@ -4,7 +4,7 @@
 //! docs/plans/2026-11-08-002-feat-mcp-server-plan.md; tests/protocol.rs
 //! and the files after it hold it to them.
 
-use ask_claude_mcp::{agent, events, reports, state};
+use ask_claude_mcp::{agent, events, opinion, reports, state};
 use rmcp::ErrorData as McpError;
 use rmcp::model::{CallToolResult, ContentBlock};
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
@@ -43,6 +43,17 @@ struct Resume {
     session: String,
     /// the next message to the agent
     prompt: String,
+}
+
+#[derive(serde::Deserialize, rmcp::schemars::JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+struct Opinion {
+    /// the whole question, with whatever it needs: the other model sees nothing else of this conversation
+    prompt: String,
+    /// openai (chat completions at this server's OPENAI_BASE_URL, e.g. Venice) or anthropic; openai when left out
+    provider: Option<String>,
+    /// the model to ask; the server's OPENAI_MODEL, or the binary's default, when left out
+    model: Option<String>,
 }
 
 /// Run the binary for an agent tool. The call blocks until the binary
@@ -91,6 +102,20 @@ fn result(Session { session }: &Session) -> Result<String, String> {
 fn resume(Resume { session, prompt }: &Resume) -> Result<String, String> {
     let session = agent::session(session)?;
     printed(&agent::resume_args(session, agent::prompt(prompt)?))
+}
+
+fn opinion(
+    Opinion {
+        prompt,
+        provider,
+        model,
+    }: &Opinion,
+) -> Result<String, String> {
+    let prompt = agent::prompt(prompt)?;
+    let provider = opinion::provider(provider.as_deref())?;
+    let model = opinion::model(model.as_deref())?;
+    let args = opinion::args(provider, model, prompt);
+    printed(&args.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
 /// A tool's answer as text, or its refusal as a tool error.
@@ -185,6 +210,17 @@ impl AskClaude {
         Parameters(params): Parameters<Resume>,
     ) -> Result<CallToolResult, McpError> {
         Ok(text(resume(&params)))
+    }
+
+    #[tool(
+        description = "Ask another model family for its view: one turn, no tools and no history, to the provider and model named (by default openai, the chat-completions API at this server's base URL). Answers with the reply as text. Costs money at that provider's rates; the turn is saved as a chat and counted in the event log.",
+        annotations(read_only_hint = false, open_world_hint = true)
+    )]
+    fn second_opinion(
+        &self,
+        Parameters(params): Parameters<Opinion>,
+    ) -> Result<CallToolResult, McpError> {
+        Ok(text(opinion(&params)))
     }
 
     #[tool(

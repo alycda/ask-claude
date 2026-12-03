@@ -11,6 +11,7 @@
 
 /// Where the script keeps its state, and whether it is safe to read.
 pub mod agent;
+pub mod opinion;
 
 pub mod state {
     use std::path::{Path, PathBuf};

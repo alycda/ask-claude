@@ -352,7 +352,13 @@ fn exchange(
 /// A transport failure, the way curl -sS reports one before the script's
 /// own message.
 fn failed(e: &std::io::Error) {
-    eprintln!("ask-claude: {}", stream::safe(&e.to_string()));
+    eprintln!("{}", complaint(e));
+}
+
+/// What [`failed`] says, for a caller whose errors go somewhere other
+/// than stderr.
+fn complaint(e: &std::io::Error) -> String {
+    format!("ask-claude: {}", stream::safe(&e.to_string()))
 }
 
 /// `api_error` in `lib/common.bash` as `$(api_error ...)` reads it: jq's

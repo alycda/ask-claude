@@ -118,10 +118,481 @@ pub struct Turn<'a> {
     pub hooks: &'a mut dyn Hooks,
 }
 
-impl Turn<'_> {
-    /// Run the turn `start` describes, to its end.
-    pub fn run(self, start: Start<'_>) -> Outcome {
-        let _ = start;
-        todo!("the fleet plan, U1: lift session_turn out of agent.rs")
+use crate::stream::safe;
+use crate::transport::{self, Next};
+use crate::{session, text};
+use std::time::{Duration, Instant};
+
+const ROUNDS: u64 = 8;
+const CONNECT: Duration = Duration::from_secs(10);
+const NO_RESPONSE: &str =
+    r#"{"error":{"type":"no_response","message":"no response (curl failed or timed out)"}}"#;
+
+struct Io<'a> {
+    out: &'a mut dyn Write,
+    hooks: &'a mut dyn Hooks,
+    seen: &'a mut u64,
+}
+
+fn request(t: &mut dyn Sessions, method: &str, path: &str, body: Option<&str>) -> String {
+    t.call(method, path, body)
+        .unwrap_or_else(|_| NO_RESPONSE.to_string())
+}
+
+fn cents(fold: &Value) -> u64 {
+    match &fold["usage"]["list_cost"] {
+        Value::String(s) => s.parse::<f64>().map(|n| n.round() as u64).unwrap_or(0),
+        Value::Number(n) => n.as_f64().map(|n| n.round() as u64).unwrap_or(0),
+        _ => 0,
     }
+}
+
+impl Turn<'_> {
+    pub fn run(self, start: Start<'_>) -> Outcome {
+        let Turn {
+            sessions,
+            out,
+            err,
+            log,
+            hooks,
+        } = self;
+        let t0 = Instant::now();
+        let null = Value::Null;
+        let mut seen = 0u64;
+        let rec = |input: &Value, round: u64, error: &str, chat: &str| {
+            log.record(
+                "session",
+                input,
+                round,
+                t0.elapsed().as_secs(),
+                error,
+                chat,
+                &Value::Null,
+            )
+        };
+        let mut opening = false;
+        let (id, mut events) = match start {
+            Start::Create { body } => {
+                let resp = request(sessions, "POST", "/sessions", Some(body));
+                let refused = |kind: String, message: String| Outcome {
+                    session: None,
+                    stop: Stop::Refused { kind, message },
+                    spent_cents: 0,
+                    events_seen: 0,
+                };
+                let Some(id) = id_of(&resp) else {
+                    let message =
+                        crate::api_error(&resp).unwrap_or_else(|| "unreadable response".into());
+                    let _ = writeln!(err, "ask-claude: API error: {message}");
+                    let kind = crate::error_kind(&resp);
+                    rec(&null, 0, &kind, "");
+                    return refused(kind, message);
+                };
+                if !session::id_ok(&id) {
+                    let message =
+                        "the session id is not one (sesn_ and letters, digits, _ or -)".to_string();
+                    let _ = writeln!(err, "ask-claude: API error: {message}");
+                    rec(&null, 0, "unreadable", "");
+                    return refused("unreadable".into(), message);
+                }
+                hooks.sent(&id);
+                (id, None)
+            }
+            Start::Send { session, events } => {
+                opening = true;
+                (session.to_string(), Some(events.to_string()))
+            }
+            Start::Attach { session } => (session.to_string(), None),
+        };
+        let id = id.as_str();
+        let mut rounds: u64 = 0;
+        let done = |stop: Stop, fold: &Value, seen: u64| Outcome {
+            session: Some(id.to_string()),
+            stop,
+            spent_cents: cents(fold),
+            events_seen: seen,
+        };
+        let fold = loop {
+            let mut got = Streamed::default();
+            let lines = match sessions.stream(id) {
+                Ok(reply) => Some(transport::lines(Box::new(ToTurnEnd::new(reply)))),
+                Err(e) => {
+                    got.failure = e.to_string();
+                    None
+                }
+            };
+            let mut interrupted = {
+                let mut io = Io {
+                    out: &mut *out,
+                    hooks: &mut *hooks,
+                    seen: &mut seen,
+                };
+                lines.as_ref().is_some_and(|l| got.connect(l, &mut io))
+            };
+            if !interrupted && let Some(body) = events.take() {
+                let resp = request(
+                    sessions,
+                    "POST",
+                    &format!("/sessions/{id}/events"),
+                    Some(&body),
+                );
+                if let Some(message) = crate::api_error(&resp) {
+                    let _ = writeln!(err, "ask-claude: API error: {message}");
+                    let kind = crate::error_kind(&resp);
+                    rec(&null, rounds, &kind, id);
+                    return done(Stop::Refused { kind, message }, &null, seen);
+                }
+                if opening {
+                    opening = false;
+                    hooks.sent(id);
+                }
+            }
+            if !interrupted && let Some(lines) = &lines {
+                let mut io = Io {
+                    out: &mut *out,
+                    hooks: &mut *hooks,
+                    seen: &mut seen,
+                };
+                interrupted = got.read(lines, &mut io);
+            }
+            if interrupted || transport::interrupted() {
+                let _ = writeln!(err, "[interrupted: sending user.interrupt]");
+                rec(&null, rounds, "interrupted", id);
+                request(
+                    sessions,
+                    "POST",
+                    &format!("/sessions/{id}/events"),
+                    Some(r#"{"events":[{"type":"user.interrupt"}]}"#),
+                );
+                return done(Stop::Interrupted, &null, seen);
+            }
+            if !got.sse {
+                let detail = got.detail();
+                let _ = writeln!(err, "ask-claude: no response from the stream ({detail})");
+                rec(&null, rounds, "no_response", id);
+                return done(Stop::NoResponse(detail), &null, seen);
+            }
+            let Some(evs) = &got.events else {
+                let _ = writeln!(err, "ask-claude: the stream could not be parsed");
+                rec(&null, rounds, "parse", id);
+                return done(Stop::Unparsable, &null, seen);
+            };
+            let fold = session::fold(evs);
+            if let Some(message) = message(&fold) {
+                let _ = writeln!(err, "ask-claude: session error: {message}");
+                let kind = crate::text(crate::or(&fold["error"]["type"], &"unknown".into()));
+                rec(&fold, rounds, &kind, id);
+                return done(Stop::SessionError { kind, message }, &fold, seen);
+            }
+            let ended = evs.iter().any(|e| {
+                matches!(
+                    e["type"].as_str(),
+                    Some("session.status_idle" | "session.status_terminated")
+                )
+            });
+            if !ended {
+                rec(&fold, rounds, "", id);
+                return done(Stop::StreamEnded, &fold, seen);
+            }
+            if fold["stop_reason"] == "requires_action" {
+                let count = |key: &str| fold[key].as_array().map_or(0, Vec::len);
+                if count("asks") + count("custom") == 0 {
+                    let ids: Vec<String> = fold["event_ids"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(text)
+                        .collect();
+                    let _ = writeln!(
+                        err,
+                        "ask-claude: the session waits on something this version cannot answer ({}); interrupting",
+                        safe(&ids.join(" "))
+                    );
+                    rec(&fold, rounds, "unanswerable", id);
+                    request(
+                        sessions,
+                        "POST",
+                        &format!("/sessions/{id}/events"),
+                        Some(r#"{"events":[{"type":"user.interrupt"}]}"#),
+                    );
+                    return done(Stop::Unanswerable, &fold, seen);
+                }
+                if count("asks") == 0 {
+                    rounds += 1;
+                }
+                if rounds <= ROUNDS {
+                    match hooks.answer(&fold, err) {
+                        Some(answer) => {
+                            events = Some(crate::tojson(&answer));
+                            continue;
+                        }
+                        None => {
+                            rec(&fold, rounds, "", id);
+                            return done(Stop::NeedsAction, &fold, seen);
+                        }
+                    }
+                }
+            }
+            break fold;
+        };
+        let seconds = t0.elapsed().as_secs();
+        if let Some(line) = usage_line(id, &fold, seconds) {
+            let _ = writeln!(err, "{line}");
+        }
+        rec(&fold, rounds.min(ROUNDS), "", id);
+        let stop = safe(&text(crate::or(&fold["stop_reason"], &"".into())));
+        let stop = match stop.as_str() {
+            "end_turn" | "" => Stop::EndTurn,
+            "requires_action" => {
+                request(
+                    sessions,
+                    "POST",
+                    &format!("/sessions/{id}/events"),
+                    Some(r#"{"events":[{"type":"user.interrupt"}]}"#),
+                );
+                Stop::ToolRounds
+            }
+            "terminated" => Stop::Terminated,
+            "budget_reached" => Stop::BudgetReached,
+            other => Stop::Other(other.to_string()),
+        };
+        done(stop, &fold, seen)
+    }
+}
+
+/// What one stream of a turn brought, taken a line at a time as the
+/// script's `session_stream_read | sse_data | jq -f lib/session.jq` takes
+/// it, and kept for `lib/session-fold.jq`.
+#[derive(Debug, Default)]
+struct Streamed {
+    /// the first bytes read, for the no-response message
+    head: Vec<u8>,
+    /// a `data: ` line came (`grep -q '^data: '`)
+    sse: bool,
+    /// every event so far, None once a `data:` line was not JSON (the
+    /// printer's jq dies there and the fold's fails)
+    events: Option<Vec<Value>>,
+    /// the first idle or termination was read, or the stream ended
+    done: bool,
+    /// what the transport said when the stream failed (curl's stderr)
+    failure: String,
+}
+
+impl Streamed {
+    /// Wait for the connected comment, at most [`CONNECT`], taking what
+    /// comes before it; true on an interrupt.
+    fn connect(&mut self, lines: &transport::Lines, io: &mut Io<'_>) -> bool {
+        let deadline = Instant::now() + CONNECT;
+        while !self.done {
+            match lines.next_until(deadline) {
+                Some(Next::Line(line)) => {
+                    let connected = line.starts_with(b": connected");
+                    self.take(&line, io);
+                    if connected {
+                        break;
+                    }
+                }
+                Some(Next::Interrupted) => return true,
+                Some(next) => self.end(next),
+                None => break,
+            }
+        }
+        false
+    }
+
+    /// Read to the first idle or termination, or the end; true on an
+    /// interrupt.
+    fn read(&mut self, lines: &transport::Lines, io: &mut Io<'_>) -> bool {
+        while !self.done {
+            match lines.next() {
+                Next::Line(line) => self.take(&line, io),
+                Next::Interrupted => return true,
+                next => self.end(next),
+            }
+        }
+        false
+    }
+
+    fn end(&mut self, next: Next) {
+        if let Next::Failed(e) = next {
+            self.failure = e.to_string();
+        }
+        self.done = true;
+    }
+
+    /// One line, its newline included: printed when it is a `data:` line,
+    /// kept for the fold; the turn's stream ends after the first idle or
+    /// termination (`sed` quitting on it).
+    fn take(&mut self, raw: &[u8], io: &mut Io<'_>) {
+        if self.head.len() < 200 {
+            self.head
+                .extend_from_slice(&raw[..raw.len().min(200 - self.head.len())]);
+        }
+        let text = crate::sse::decode(raw);
+        self.done = ends_turn(&text);
+        let Some(json) = text.strip_prefix("data: ") else {
+            return;
+        };
+        if !self.sse {
+            self.sse = true;
+            self.events = Some(Vec::new());
+        }
+        // `read -r` in sse_data drops a last line with no newline
+        let Some(json) = json.strip_suffix('\n') else {
+            return;
+        };
+        if let Some(events) = &mut self.events {
+            match crate::reassemble::fromjson(json) {
+                Ok(event) => {
+                    let _ = io.out.write_all(session::line(&event).as_bytes());
+                    let _ = io.out.flush();
+                    *io.seen += 1;
+                    io.hooks.event(*io.seen);
+                    events.push(event);
+                }
+                Err(_) => self.events = None,
+            }
+        }
+    }
+
+    /// The start of what the stream said, the transport's complaint
+    /// first, as `head -c 200 "$log.err" "$log" | tr -d '\n'`, through
+    /// safe, cut at 200 characters.
+    fn detail(&self) -> String {
+        let failure = self.failure.as_bytes();
+        let mut bytes = failure[..failure.len().min(200)].to_vec();
+        bytes.extend_from_slice(&self.head);
+        let text: String = String::from_utf8_lossy(&bytes)
+            .chars()
+            .filter(|&c| c != '\n')
+            .collect();
+        safe(&text).chars().take(200).collect()
+    }
+}
+
+/// A session stream read up to the turn's end and no further, as
+/// `session_stream_read`'s `sed` quits at the first idle or termination
+/// and the script then kills its curl. The line that ends the turn is the
+/// last one handed over, and the reply is dropped as it is read, which
+/// closes the connection: the reader thread ends there instead of holding
+/// the stream open beside the next round's, until another event or the
+/// 1800 s limit.
+struct ToTurnEnd {
+    /// None once the turn's end or the reply's has been read
+    reply: Option<std::io::BufReader<transport::Reply>>,
+    /// the line being handed over, from `at`
+    line: Vec<u8>,
+    at: usize,
+}
+
+impl ToTurnEnd {
+    fn new(reply: transport::Reply) -> Self {
+        Self {
+            reply: Some(std::io::BufReader::new(reply)),
+            line: Vec::new(),
+            at: 0,
+        }
+    }
+}
+
+impl std::io::Read for ToTurnEnd {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::io::BufRead;
+        if self.at == self.line.len() {
+            let Some(reply) = self.reply.as_mut() else {
+                return Ok(0);
+            };
+            self.line.clear();
+            self.at = 0;
+            if reply.read_until(b'\n', &mut self.line)? == 0
+                || ends_turn(&crate::sse::decode(&self.line))
+            {
+                self.reply = None;
+            }
+        }
+        let n = buf.len().min(self.line.len() - self.at);
+        buf[..n].copy_from_slice(&self.line[self.at..self.at + n]);
+        self.at += n;
+        Ok(n)
+    }
+}
+
+/// Whether a stream line is the turn's end: `sed`'s
+/// `/"type":"session.status_idle"/q` and its `status_terminated` twin,
+/// the dot any one character.
+fn ends_turn(line: &str) -> bool {
+    const AT: &str = "\"type\":\"session";
+    line.match_indices(AT).any(|(i, _)| {
+        let mut rest = line[i + AT.len()..].chars();
+        rest.next().is_some()
+            && ["status_idle\"", "status_terminated\""]
+                .iter()
+                .any(|end| rest.as_str().starts_with(end))
+    })
+}
+
+/// A fold's error message, as `api_error` reads it from the fold: None
+/// when it has none.
+fn message(fold: &Value) -> Option<String> {
+    let m = crate::or(&fold["error"]["message"], &Value::Null);
+    let text = if m.is_null() {
+        String::new()
+    } else {
+        safe(&crate::text(m))
+    };
+    (!text.is_empty()).then_some(text)
+}
+
+/// `jq -r '.id // empty'` over a create response: the first value's id
+/// as text.
+fn id_of(body: &str) -> Option<String> {
+    let value = serde_json::Deserializer::from_str(body)
+        .into_iter::<Value>()
+        .next()?
+        .ok()?;
+    let id = match &value {
+        Value::Object(o) => crate::or(o.get("id").unwrap_or(&Value::Null), &Value::Null),
+        _ => &Value::Null,
+    };
+    (!id.is_null()).then(|| crate::text(id))
+}
+
+/// `DOLLARS` in `lib/common.bash`: cents, as the API gives them, as
+/// `$1.23`; None where jq's `tonumber` fails.
+fn dollars(cents: &Value) -> Option<String> {
+    let n = match cents {
+        Value::Number(n) => n.as_f64()?,
+        Value::String(s) => s.parse::<f64>().ok().filter(|n| n.is_finite())?,
+        _ => return None,
+    };
+    let d = n / 100.0;
+    let whole = d.floor();
+    // jq's `%` truncates both sides to integers
+    let cents = ((d * 100.0).round() as i64) % 100;
+    let whole = if whole.abs() < 1e15 {
+        format!("{}", whole as i64)
+    } else {
+        crate::text(&serde_json::json!(whole))
+    };
+    Some(format!("${whole}.{cents:02}"))
+}
+
+/// The line `session_turn` prints after a turn: the session, tokens, the
+/// cost so far, seconds; None where jq would print nothing.
+fn usage_line(id: &str, fold: &Value, seconds: u64) -> Option<String> {
+    let u = &fold["usage"];
+    let n = |k: &str| crate::text(&u[k]);
+    // the one sum the fold computes: jq prints a computed number its own way
+    let cache_write = match &u["cache_write"] {
+        Value::Number(x) if x.is_f64() => crate::jq_number(x.as_f64().unwrap_or(0.0)),
+        v => crate::text(v),
+    };
+    Some(safe(&format!(
+        "[{id} in={} out={} cache_read={} cache_write={} cost={} {seconds}s]",
+        n("input_tokens"),
+        n("output_tokens"),
+        n("cache_read"),
+        cache_write,
+        dollars(&u["list_cost"])?,
+    )))
 }

@@ -462,8 +462,14 @@ settled, it becomes a phase in `docs/plan.md` with its commit graph.
   - Not tested: `Interrupted`. The signal flag is process-wide, so a test
     that sets it would interrupt the tests beside it. The bats suite
     covers Ctrl-C through the binary.
-- **Status (amended):** the `test:` commit exists, red for exactly the
-  tests in `rust/tests/turn.rs`. The `feat:` is the maintainer's.
+- **Status (amended):** built. The `test:` commit was red for exactly the
+  tests in `rust/tests/turn.rs`; the `feat:` turns them green unedited
+  and `agent` runs every turn through `turn::Turn::run`
+  (`docs/plans/2026-12-17-2242-refactor-session-turn-function-plan.md`).
+  What the `feat:` decided: `agent` exits 0 for `StreamEnded`, as it did
+  for a stream cut before idle; the function writes the `[stopped: ...]`
+  and `[interrupted: ...]` lines to its `err`; `NeedsAction` prints the
+  usage line and is one event-log line with no error.
 
 ### U2. The feature, its dependencies, CI
 

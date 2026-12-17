@@ -56,6 +56,9 @@ pub mod openai;
 /// `ask-claude agent`: Managed Agents sessions.
 pub mod agent;
 
+/// one turn of a session, with a typed outcome.
+pub mod turn;
+
 /// `--local-mcp`: a stdio MCP server that answers an agent's custom tools.
 pub mod local_mcp;
 

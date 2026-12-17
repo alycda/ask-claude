@@ -5,9 +5,8 @@
 //! runs it with files and decides from [`Stop`] what happens next.
 //!
 //! This is the script's `session_turn` (`lib/agent-turn.bash`) with its
-//! writers and its exits made arguments and values, and the only turn
-//! loop: what it prints, sends and records is what `agent` always did,
-//! byte for byte, and `agent` maps a [`Stop`] back to its exit code.
+//! writers and its exits made arguments and values: what it prints, sends
+//! and records is that function's, byte for byte.
 
 use std::io::Write;
 use std::time::{Duration, Instant};
@@ -32,7 +31,6 @@ const CONNECT: Duration = Duration::from_secs(10);
 const NO_RESPONSE: &str =
     r#"{"error":{"type":"no_response","message":"no response (curl failed or timed out)"}}"#;
 
-/// What stops a session's work: `user.interrupt`.
 const INTERRUPT: &str = r#"{"events":[{"type":"user.interrupt"}]}"#;
 
 /// What starts the turn.
@@ -141,15 +139,13 @@ pub struct Turn<'a> {
 impl Turn<'_> {
     /// Run the turn `start` describes, to its end.
     pub fn run(mut self, start: Start<'_>) -> Outcome {
-        let (id, events, opening) = match start {
+        let (id, events) = match start {
             Start::Create { body } => match self.create(body) {
-                Ok(id) => (id, None, false),
+                Ok(id) => (id, None),
                 Err(refused) => return refused,
             },
-            Start::Send { session, events } => {
-                (session.to_string(), Some(events.to_string()), true)
-            }
-            Start::Attach { session } => (session.to_string(), None, false),
+            Start::Send { session, events } => (session.to_string(), Some(events.to_string())),
+            Start::Attach { session } => (session.to_string(), None),
         };
         Running {
             turn: self,
@@ -160,7 +156,7 @@ impl Turn<'_> {
             rounds: 0,
             seen: 0,
         }
-        .run(events, opening)
+        .run(events)
     }
 
     /// `session_create`: POST /v1/sessions; the new session's id, or after
@@ -203,18 +199,20 @@ struct Running<'a, 'b> {
     turn: Turn<'a>,
     id: &'b str,
     t0: Instant,
-    /// custom tool rounds counted, the one at the cap included
+    /// custom tool rounds answered; one more than [`ROUNDS`] once the
+    /// cap has stopped the turn
     rounds: u64,
     /// events read, over every round
     seen: u64,
 }
 
 impl Running<'_, '_> {
-    /// `session_turn`: however many streams the turn takes, what starts
-    /// it sent on the first (`opening` when that is a [`Start::Send`],
-    /// which is reported once accepted) and each answer on the next. One
-    /// line in the event log, whatever the outcome.
-    fn run(mut self, mut events: Option<String>, mut opening: bool) -> Outcome {
+    /// `session_turn`: however many streams the turn takes, `events` (what
+    /// starts it, when that is still to send) sent on the first and each
+    /// answer on the next. One line in the event log, whatever the outcome.
+    fn run(mut self, mut events: Option<String>) -> Outcome {
+        // what starts the turn is reported once the API accepts it
+        let mut opening = events.is_some();
         let null = Value::Null;
         let (fold, cut, waiting) = loop {
             let mut got = Streamed::default();
@@ -266,7 +264,7 @@ impl Running<'_, '_> {
             let fold = session::fold(evs);
             if let Some(message) = message(&fold) {
                 let _ = writeln!(self.turn.err, "ask-claude: session error: {message}");
-                let kind = crate::text(crate::or(&fold["error"]["type"], &"unknown".into()));
+                let kind = text(crate::or(&fold["error"]["type"], &"unknown".into()));
                 self.record(&fold, self.rounds, &kind);
                 let kind = safe(&kind);
                 return self.end(Stop::SessionError { kind, message }, &fold);
@@ -302,7 +300,7 @@ impl Running<'_, '_> {
                         return self.interrupt();
                     }
                     let Some(answer) = answer else {
-                        // counted, but left unanswered
+                        // not answered, so not a round
                         if custom {
                             self.rounds -= 1;
                         }
@@ -325,8 +323,6 @@ impl Running<'_, '_> {
         let stop = match reason.as_str() {
             _ if waiting => Stop::NeedsAction,
             "end_turn" => Stop::EndTurn,
-            // no idle was read: the stream ended first, or its idle gave
-            // no reason
             "" if cut => Stop::StreamEnded,
             "" => Stop::EndTurn,
             "requires_action" => {
@@ -358,7 +354,6 @@ impl Running<'_, '_> {
         self.end(stop, &fold)
     }
 
-    /// Where a stream's events go as they are read.
     fn io(&mut self) -> Io<'_> {
         Io {
             out: &mut *self.turn.out,
@@ -367,7 +362,6 @@ impl Running<'_, '_> {
         }
     }
 
-    /// POST `body` to the session's events; the response body.
     fn post(&mut self, body: &str) -> String {
         let path = format!("/sessions/{}/events", self.id);
         request(self.turn.sessions, self.turn.err, "POST", &path, Some(body))
@@ -498,8 +492,8 @@ impl Streamed {
     }
 
     /// One line, its newline included: printed when it is a `data:` line,
-    /// counted and kept for the fold; the turn's stream ends after the first idle or
-    /// termination (`sed` quitting on it).
+    /// counted and kept for the fold; the turn's stream ends after the
+    /// first idle or termination (`sed` quitting on it).
     fn take(&mut self, raw: &[u8], io: &mut Io<'_>) {
         if self.head.len() < 200 {
             self.head

@@ -730,7 +730,6 @@ impl<'a> Agent<'a> {
 /// The hooks of a run with a user: what the session waits on is answered.
 struct Attended<'a> {
     gate: &'a mut session::Gate,
-    /// the `--local-mcp` server, when there is one
     local: Option<&'a mut LocalMcp>,
 }
 
@@ -756,11 +755,10 @@ impl Hooks for Attended<'_> {
     }
 }
 
-/// What `session_turn` returned for a turn that stopped this way: 0 when
-/// the session is idle, 1 on a session error, a terminated session, no
-/// response, or a request the API refused; 130 after a signal. A stream
-/// that ended before the session went idle is 0, as the empty stop reason
-/// it folds to always was.
+/// `session_turn`'s exit code for a turn that stopped this way: 0, 1, or
+/// 130 after a signal. A stream that ended before the session went idle
+/// is 0: `session_turn` cannot tell it from an ended turn, and `agent`
+/// keeps that exit.
 fn exit_code(stop: &Stop) -> i32 {
     match stop {
         Stop::EndTurn | Stop::BudgetReached | Stop::StreamEnded | Stop::Other(_) => 0,
